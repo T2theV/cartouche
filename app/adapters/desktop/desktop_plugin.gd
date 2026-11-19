@@ -21,7 +21,6 @@ signal art_changed(text: String)
 const DEMO := "res://dev/demo/desktop.json"
 ## The demo's made-up game server as the core records it (`ServerRecord.kt`), kept up to date by the same test.
 const SERVER := "res://dev/demo/server.json"
-const _VARIANTS := "user://console-variants.json"
 const _APPROVED_S := 3.0
 ## The made-up server's icon of its console `neogeo` (the other consoles Cartouche does not take have none): a plain
 ## drawing of a console, as RomM's icons are, kept in the run's own data as the plugin keeps the server's.
@@ -32,6 +31,37 @@ const _ICONS := {"neogeo": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 	+ '</svg>'}
 ## The made-up player of every console, while the demo holds no form story: a console of the server can be added.
 const _DEMO_PLAYER := {"id": "demo", "name": "Demo emulator", "emulator_name": "Demo emulator", "extensions": []}
+
+## The config directory, `$HOME/.config/cartouche`: the settings, the models, and the key,
+## beside the user's other settings' files.
+static func config_dir() -> String:
+	var dir := _home_dir() + "/.config/cartouche"
+	_ensure_dir(dir)
+	return dir
+
+
+
+## The cache directory, `$HOME/.cache/cartouche`: the caches, the parses, and the art, beside
+## the user's other cache's files.
+static func cache_dir() -> String:
+	var dir := _home_dir() + "/.cache/cartouche"
+	_ensure_dir(dir)
+	return dir
+
+
+
+## The home directory, the user's, or the user's Godot directory's when it stands nowhere.
+static func _home_dir() -> String:
+	var home := OS.get_environment("HOME")
+	if home:
+		return home
+	return ProjectSettings.globalize_path("user://_").get_base_dir()
+
+
+
+static func _ensure_dir(dir: String) -> void:
+	if not DirAccess.dir_exists_absolute(dir):
+		DirAccess.make_dir_recursive_absolute(dir)
 
 ## The desktop demo as read once; empty until then, or without the file.
 static var _demo := {}
@@ -71,6 +101,105 @@ var _put_in: Dictionary[String, Array] = {}
 var _link := {"state": "none"}
 ## The address paired or tried last.
 var _last_address := ""
+
+## The settings' file, for tests (the default's when empty).
+static var _settings_path := ""
+
+
+func _init() -> void:
+	_migrate_user_files()
+	_load_settings()
+
+
+static func set_settings_path(path: String) -> void:
+	_settings_path = path
+
+
+static func _settings_file() -> String:
+	return _settings_path if _settings_path else config_dir() + "/settings.json"
+
+
+## The settings, from their file: on top of the demo's, the fresh boot's read, the
+## start's answer (`--backdrop`, `--pixel-veil`) still ahead of them.
+func _load_settings() -> void:
+	var path := _settings_file()
+	if not FileAccess.file_exists(path):
+		return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not (parsed is Dictionary):
+		return
+	var stored: Dictionary = parsed
+	_settings.merge(settings_of(stored), true)
+
+
+## The settings, to their file: the next boot's read.
+func _store_settings() -> void:
+	var out := FileAccess.open(_settings_file(), FileAccess.WRITE)
+	if out == null:
+		return
+	out.store_string(JSON.stringify(_settings))
+	out.close()
+
+
+## The files the app kept in Godot's own directory, over: the settings, the models, the key,
+## and the caches come to the config and cache directories, once, on the first boot after the
+## move; the files' stay where they stood.
+static var _migrated := false
+static func _migrate_user_files() -> void:
+	if _migrated:
+		return
+	_migrated = true
+	var old := ProjectSettings.globalize_path("user://_").get_base_dir()
+	_migrate_file(old + "/settings.json", config_dir() + "/settings.json")
+	_migrate_file(old + "/console-variants.json", config_dir() + "/console-variants.json")
+	_migrate_file(old + "/sskey.json", config_dir() + "/sskey.json")
+	_migrate_file(old + "/scan-cache.json", cache_dir() + "/scan-cache.json")
+	_migrate_file(old + "/ref-cache.json", cache_dir() + "/ref-cache.json")
+	_migrate_dir(old + "/art", cache_dir() + "/art")
+
+
+
+## [param from] to [param to], when [param to] is not there yet and [param from] is: the
+## file's copy, the original's beside.
+static func _migrate_file(from: String, to: String) -> void:
+	if FileAccess.file_exists(to) or not FileAccess.file_exists(from):
+		return
+	var data := FileAccess.get_file_as_bytes(from)
+	var out := FileAccess.open(to, FileAccess.WRITE)
+	if out == null:
+		return
+	out.store_buffer(data)
+	out.close()
+
+
+
+## [param from] over [param to], the folder's whole, when [param to] is not there yet:
+## the art.
+static func _migrate_dir(from: String, to: String) -> void:
+	if DirAccess.dir_exists_absolute(to) or not DirAccess.dir_exists_absolute(from):
+		return
+	_migrate_tree(from, to)
+
+
+
+static func _migrate_tree(from: String, to: String) -> void:
+	var dir := DirAccess.open(from)
+	if dir == null:
+		return
+	if not DirAccess.dir_exists_absolute(to):
+		DirAccess.make_dir_recursive_absolute(to)
+	dir.list_dir_begin()
+	var entry := dir.get_next()
+	while entry != "":
+		if entry == "." or entry == "..":
+			entry = dir.get_next()
+			continue
+		var full := from.path_join(entry)
+		if dir.current_is_dir():
+			_migrate_tree(full, to.path_join(entry))
+		else:
+			_migrate_file(full, to.path_join(entry))
+		entry = dir.get_next()
 
 
 ## A copy of part [param key] of the desktop demo, or none without the file. Exports ship it: on a device, the debug
@@ -492,6 +621,7 @@ func saveSetting(_id: int, key: String, value: String) -> String:
 			_settings[key] = value.to_int()
 		_:
 			_settings[key] = value
+	_store_settings()
 	return JSON.stringify({"ok": true})
 
 
@@ -763,7 +893,7 @@ func _keep_variant(id: int, platform_id: String, variant: String) -> String:
 		_with_variants(_current, kept)
 		return library(id)
 	var library_data := _current.duplicate(true) if not _current.is_empty() else demo_library()
-	var file := FileAccess.open(_VARIANTS, FileAccess.WRITE)
+	var file := FileAccess.open(_variants_file(), FileAccess.WRITE)
 	if file == null:
 		return JSON.stringify({"ok": false, "code": AndroidServices.Result.PERMISSION_DENIED})
 	file.store_string(JSON.stringify(kept))
@@ -785,10 +915,16 @@ static func _with_variants(sent: Dictionary, variants: Dictionary) -> void:
 func _variants() -> Dictionary:
 	if not _snapshot.is_empty():
 		return _snapshot.get("variants", {})
-	if not FileAccess.file_exists(_VARIANTS):
+	if not FileAccess.file_exists(_variants_file()):
 		return {}
-	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(_VARIANTS))
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(_variants_file()))
 	return data if data is Dictionary else {}
+
+
+
+## The models' file, beside the settings'.
+static func _variants_file() -> String:
+	return config_dir() + "/console-variants.json"
 
 
 ## The games the form story's folder holds, as a scan or a preview reports them.
