@@ -53,8 +53,8 @@ pkgs.stdenv.mkDerivation rec {
   src = (pkgs.fetchFromGitHub {
     owner = "T2theV";
     repo = "cartouche";
-    rev = "f4a60115b885917a63066cb5780555f1acda2a1f";
-    hash = "sha256-DZdDMsE/5dVcvLFfsEHNqtb2NkPhfVeaU2pl9OTParY";
+    rev = "c1e970192bec9bd44a1f769f58e627d964fdc899";
+    hash = "sha256-PXKzjclSK6Q+IoHDQtxQO9lYsTXBAb85eaiUaofUfEE=";
   }) + "/app";
 
   nativeBuildInputs = [ pkgs.unzip pkgs.glibc ];
