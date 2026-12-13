@@ -39,9 +39,9 @@ const _PRINTS := "res://data/prints"
 ## resolves to, most probable first: the disc images of the biggest consoles, then the
 ## cartridges, most specific last.
 const _ORDER: Array[String] = ["ps2", "psx", "xbox360", "xbox", "wii", "gc", "n64", "snes", "nes",
-	"gbc", "gb", "gba", "ps3", "dreamcast"]
-## The extensions of each platform's players, as the Daijishō definitions list them
-## (`res://data/platforms/daijishou/`); a cartridge may arrive zipped, in which case its print is
+	"gbc", "gb", "gba", "ps3", "dreamcast", "switch"]
+## The extensions of each platform's players, as the platform definitions list them
+## (`res://data/platforms/`); a cartridge may arrive zipped, in which case its print is
 ## the CRC the archive records.
 const _EXTENSIONS: Dictionary = {
 	"nes": ["nes", "fds", "unf", "unif", "rom", "nsf", "qd", "zip"],
@@ -60,6 +60,7 @@ const _EXTENSIONS: Dictionary = {
 		"ziso", "dch", "wch", "gch"],
 	"xbox360": ["iso", "chd", "ciso", "xch", "xic", "xis", "nrg", "cvg", "ziso", "dch",
 		"wch", "gch", "zar"],
+	"switch": ["nro", "nsp", "xci"],
 }
 ## What a launch would run, per platform, `{file.path}` being the file: the rehearsal where the
 ## conf lists no player for the platform; the honest answer where Linux has no common emulator.
@@ -78,6 +79,7 @@ const _COMMANDS: Dictionary = {
 	"wii": "dolphin-qt {file.path}",
 	"xbox": "{file.path}  # no common Linux emulator: the file is shown only",
 	"xbox360": "{file.path}  # no common Linux emulator: the file is shown only",
+	"switch": "yuzu {file.path}",
 }
 ## How deep the walk goes, and how many files it holds: past either, the folder is too much.
 const _MAX_DEPTH := 12
