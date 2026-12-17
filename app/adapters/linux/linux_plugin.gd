@@ -2074,6 +2074,13 @@ func _box_art_candidate(game: Dictionary) -> Dictionary:
 		chosen = region
 	elif mapped != "" and available.has(mapped):
 		chosen = mapped
+	if chosen == "" and not _label_region_strict():
+		# The label's any-region fallback, applied to boxes too: a game whose region
+		# is unknown or unlisted still takes the first scan the index holds, rather
+		# than dropping through to ScreenScraper's placeholder.
+		for r: String in available:
+			chosen = r
+			break
 	if chosen == "":
 		return {}
 	var out: Dictionary = {"source": _ART_SOURCE_LAUNCHBOX, "region": chosen}
