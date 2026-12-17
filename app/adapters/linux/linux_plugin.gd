@@ -1888,12 +1888,15 @@ signal server_shelf_changed(text: String)
 signal server_art(text: String)
 
 const _ART_INDEX_DIR := "res://data/art"
+const _BOX_ART_INDEX_DIR := "res://data/box_art"
 const _ART_IMAGES := "https://images.launchbox-app.com/"
 const _ART_SOURCE_LAUNCHBOX := "launchbox"
 const _ART_SOURCE_PSDATACENTER := "psxdatacenter"
 const _ART_SOURCE_SCREENSCRAPER := "screenscraper"
 
 var _art_index: Dictionary = {}
+var _box_art_index: Dictionary = {}
+var _box_art_failed: Dictionary = {}
 var _art_row_names: Dictionary = {}
 var _art_scans_url: Dictionary = {}
 var _art_jobs: Array = []
@@ -1995,6 +1998,90 @@ func _art_index_for(platform_id: String) -> Dictionary:
 	_art_row_names[platform_id] = rows
 	_art_index[platform_id] = found
 	return found
+
+
+## The box-art index for [param platform_id]: LaunchBox `Box - Front`, `Box - Back` and
+## `Box - Spine` scans from the bundled `data/box_art/<id>.tsv`, keyed by normalised
+## name and alternate: `{ "front": {region: file}, "back": {region: file}, "spine": {...} }`.
+func _box_art_index_for(platform_id: String) -> Dictionary:
+	if _box_art_index.has(platform_id):
+		return _box_art_index[platform_id]
+	var found: Dictionary = {}
+	var text_path := _BOX_ART_INDEX_DIR.path_join(platform_id + ".tsv")
+	if FileAccess.file_exists(text_path):
+		var data := FileAccess.get_file_as_bytes(text_path)
+		var text: String = data.get_string_from_utf8()
+		for line: String in text.split("\n"):
+			var clean: String = line.rstrip("\r")
+			if clean.is_empty() or clean.begins_with("#"):
+				continue
+			var parts := clean.split("	")
+			if parts.size() < 4:
+				continue
+			var faces: Dictionary = {}
+			var face_ids: Array = ["front", "back", "spine"]
+			for i: int in range(face_ids.size()):
+				var field: String = parts[2 + i]
+				var images: Dictionary = {}
+				for pair: String in field.split(";"):
+					var eq := pair.find("=")
+					if eq < 0:
+						continue
+					images[pair.substr(0, eq)] = pair.substr(eq + 1)
+				if not images.is_empty():
+					faces[face_ids[i]] = images
+			if faces.is_empty():
+				continue
+			var names: Array = [parts[0]]
+			for alt: String in parts[1].split("|"):
+				if not alt.is_empty():
+					names.append(alt)
+			for raw: String in names:
+				found[_normalize(raw)] = faces
+	_box_art_index[platform_id] = found
+	return found
+
+
+## The LaunchBox box-art candidate for [param game], region-first per the box-art rule:
+## the game's own region's `Box - Front`, `Box - Back` and `Box - Spine` scans from the
+## bundled index, before ScreenScraper's; a face with none is left out (ScreenScraper's).
+## `{ "front": url, "back": url, "spine": url, "source": "launchbox" }`, or `{}` when the
+## platform has no box-art index or the title matches nothing.
+func _box_art_candidate(game: Dictionary) -> Dictionary:
+	var platform_id := str(game.get("platform_id", ""))
+	var index: Dictionary = _box_art_index_for(platform_id)
+	if index.is_empty():
+		return {}
+	var faces: Dictionary = {}
+	for k: String in _title_keys(str(game.get("title", ""))):
+		if index.has(k):
+			faces = index[k]
+			break
+	if faces.is_empty():
+		return {}
+	var game_regions: Array = game.get("regions", [])
+	var region := ""
+	if not game_regions.is_empty():
+		region = str(game_regions[0])
+	var mapped: String = _label_region_key(region)
+	var available: Dictionary = {}
+	for face: String in ["front", "back", "spine"]:
+		var scans: Dictionary = faces.get(face, {})
+		for r: String in scans.keys():
+			available[r] = true
+	var chosen := ""
+	if region != "" and available.has(region):
+		chosen = region
+	elif mapped != "" and available.has(mapped):
+		chosen = mapped
+	if chosen == "":
+		return {}
+	var out: Dictionary = {"source": _ART_SOURCE_LAUNCHBOX, "region": chosen}
+	for face: String in ["front", "back", "spine"]:
+		var scans: Dictionary = faces.get(face, {})
+		if scans.has(chosen):
+			out[face] = _ART_IMAGES + str(scans[chosen])
+	return out
 
 
 ## The test's `--label-region` value (the way `set_config` stands for the conf's).
@@ -2898,23 +2985,28 @@ func _romm_game_by_id(id: String) -> Dictionary:
 func _next_box() -> void:
 	if _romm_pacing or _romm_box_http != null or not _romm_box_job.is_empty():
 		return
-	var ss: ScreenScraper = _ss
-	if ss == null:
-		_ss = ScreenScraper.new()
-		ss = _ss
-	if not ss.enabled():
-		while not _romm_art_order.is_empty():
-			_romm_art[str(_romm_art_order.pop_front())] = {"state": "off"}
-		return
 	while true:
 		if _romm_art_order.is_empty():
 			return
 		var id: String = _romm_art_order.pop_front()
-		if not ss.open():
-			_romm_art[id] = {"state": "off"}
-			continue
 		var game := _romm_game_by_id(id)
 		if game.is_empty():
+			continue
+		# LaunchBox box art first, region-matched, no credentials needed. A game whose
+		# LaunchBox fetch already failed goes straight to ScreenScraper.
+		if not _box_art_failed.has(id):
+			var box := _box_art_candidate(game)
+			var front := str(box.get("front", ""))
+			if not front.is_empty():
+				_romm_box_job = {"id": id, "url": front, "launchbox": true}
+				_ss_box_request()
+				return
+		var ss: ScreenScraper = _ss
+		if ss == null:
+			_ss = ScreenScraper.new()
+			ss = _ss
+		if not ss.enabled() or not ss.open():
+			_romm_art[id] = {"state": "off"}
 			continue
 		if not ss.admit():
 			_romm_art_order.push_front(id)
@@ -2983,6 +3075,20 @@ func _on_box_request(result: int, response_code: int, _headers: PackedStringArra
 	_romm_box_job = {}
 	var id := str(job.get("id", ""))
 	var ok := result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300
+	var launchbox: bool = job.get("launchbox") == true
+	if launchbox:
+		if not ok:
+			# LaunchBox's image did not come back; let ScreenScraper try it instead.
+			_box_art_failed[id] = true
+			_romm_art_order.append(id)
+			http.queue_free()
+			_next_box()
+			return
+		_save_box_image(id, body)
+		_romm_art[id] = {"state": "image"}
+		http.queue_free()
+		_next_box()
+		return
 	var ss: ScreenScraper = _ss
 	if ss == null or not ok:
 		_romm_art[id] = {"state": "off"}
@@ -2991,18 +3097,7 @@ func _on_box_request(result: int, response_code: int, _headers: PackedStringArra
 		return
 	var kind := ss.answer(response_code, body)
 	if kind == "image":
-		var ext := "jpg" if body.size() >= 2 and body[0] == 0xFF and body[1] == 0xD8 else "png"
-		DirAccess.make_dir_recursive_absolute(art_dir())
-		var path := art_dir().path_join(_art_file_name(id, "box." + ext))
-		var file := FileAccess.open(path, FileAccess.WRITE)
-		if file != null:
-			file.store_buffer(body)
-			file.close()
-			var game := _romm_game_by_id(id)
-			if not game.is_empty():
-				game["cover"] = path
-				game["cover_large"] = path
-				server_art.emit(JSON.stringify(game))
+		_save_box_image(id, body)
 		_romm_art[id] = {"state": kind}
 	elif kind == "throttled":
 		_romm_art_order.append(id)
@@ -3011,3 +3106,19 @@ func _on_box_request(result: int, response_code: int, _headers: PackedStringArra
 		_romm_art[id] = {"state": kind}
 	http.queue_free()
 	_next_box()
+
+
+## Stores one box picture and points the shelf entry at it, then tells the carousel.
+func _save_box_image(id: String, body: PackedByteArray) -> void:
+	var ext := "jpg" if body.size() >= 2 and body[0] == 0xFF and body[1] == 0xD8 else "png"
+	DirAccess.make_dir_recursive_absolute(art_dir())
+	var path := art_dir().path_join(_art_file_name(id, "box." + ext))
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file != null:
+		file.store_buffer(body)
+		file.close()
+		var game := _romm_game_by_id(id)
+		if not game.is_empty():
+			game["cover"] = path
+			game["cover_large"] = path
+			server_art.emit(JSON.stringify(game))

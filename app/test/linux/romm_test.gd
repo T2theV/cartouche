@@ -22,7 +22,7 @@ func before_test() -> void:
 	OS.set_environment("CARTOUCHE_SS_KEY", _key)
 	_wipe(WORK)
 	DirAccess.make_dir_recursive_absolute(WORK + "/roms/nes")
-	_write_pattern_file(WORK + "/roms/nes/Tetris (USA).nes", 16384, 1)
+	_write_pattern_file(WORK + "/roms/nes/Cartouche Sample (USA).nes", 16384, 1)
 	LinuxPlugin.set_games_dir(WORK + "/roms")
 	LinuxPlugin.set_scan_cache_path(WORK + "/scan-cache.json")
 	LinuxPlugin.set_ref_cache_path(WORK + "/ref-cache.json")
@@ -101,7 +101,7 @@ func test_without_a_server_the_shelf_comes_from_the_local_scan() -> void:
 	for game: Dictionary in games:
 		if str(game.get("platform_id", "")) == "nes":
 			found = true
-			assert_bool(str(game.get("title", "")).contains("Tetris")) \
+			assert_bool(str(game.get("title", "")).contains("Cartouche")) \
 				.override_failure_message("the scan's own game stands in the shelf").is_true()
 	assert_bool(found).override_failure_message("the game stands in the shelf").is_true()
 
