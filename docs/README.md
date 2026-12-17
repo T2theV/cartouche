@@ -60,6 +60,7 @@ Debug builds read arguments after `--` on a desktop (`$GODOT --path app -- --she
 |---|---|
 | `--welcome=skip` | starts without waiting on the title screen |
 | `--shelf=gba` | opens with that platform's console selected |
+| `--start=shelf` | opens on that console's shelf of boxes, entering it once the carousel shows |
 | `--demo-games=N` | a made-up library of N games, kept apart from the user's (`DemoLibrary.kt`) |
 | `--demo-shelf=ps2` | puts every demo game on one console |
 | `--coming-consoles` | counts the consoles not fully supported yet as ready: on the demo ring, and addable |
