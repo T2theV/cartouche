@@ -2770,16 +2770,18 @@ func _local_shelf() -> void:
 			var region := ""
 			if not regions.is_empty():
 				region = str(regions[0])
+			# The wire carries int ids: the game's own index in the library, which no other stands
+			# under. Empty art keys stand out of the entry: the wire reads a key's very presence as
+			# a picture, so an empty one would claim art that is not there.
 			_romm_shelf.append({
-				"id": str(game.get("id", "")),
+				"id": index,
 				"platform_id": platform_id,
 				"title": title,
-				"regions": [region] if region else [],
-				"cover": "", "cover_large": "", "back": "", "back_large": "",
-				"spine": "", "spine_large": "", "label": "", "label_large": ""})
+				"regions": [region] if region else []})
 			count += 1
 		_romm_platform_counts[platform_id] = count
 		_romm_game_count += count
+	print("DBG local_shelf games=", _romm_shelf.size())
 
 
 ## The local library's consoles: the platforms the player's own scan found, each with the games
@@ -2886,6 +2888,7 @@ func serverShelf(_id: int) -> String:
 ## The pictures the carousel wants of the server's games: each one queued once, and the queue run.
 ## Each picture arrives whole by [signal server_art] when ScreenScraper answers.
 func serverArt(_platform_id: String, ids: PackedStringArray) -> String:
+	print("DBG serverArt platform=", _platform_id, " n_ids=", ids.size())
 	if not _romm_configured():
 		if _romm_shelf.is_empty():
 			_local_shelf()
@@ -2972,17 +2975,18 @@ func _romm_game(platform_id: String, rom: Dictionary) -> Dictionary:
 	var stem := path_str.get_file().get_basename()
 	var region := _tag_of(stem)
 	return {
-		"id": "romm/%s" % str(rom.get("id", "")),
+		"id": _num(rom.get("id", 0)),
 		"platform_id": platform_id,
 		"title": stem,
-		"regions": [region] if region else [],
-		"cover": "", "cover_large": "", "back": "", "back_large": "",
-		"spine": "", "spine_large": "", "label": "", "label_large": ""}
+		"regions": [region] if region else []}
 
 
+## The game a wire id names. The wire carries int ids, but a parsed JSON number arrives as a
+## float, so the id is matched by value: both sides normalise through [method _num].
 func _romm_game_by_id(id: String) -> Dictionary:
+	var want := _num(id)
 	for game: Dictionary in _romm_shelf:
-		if str(game.get("id", "")) == id:
+		if _num(game.get("id", -1)) == want:
 			return game
 	return {}
 
@@ -2997,6 +3001,7 @@ func _next_box() -> void:
 			return
 		var id: String = _romm_art_order.pop_front()
 		var game := _romm_game_by_id(id)
+		print("DBG next_box id=", id, " empty=", game.is_empty(), " title=", str(game.get("title", "")))
 		if game.is_empty():
 			continue
 		# LaunchBox box art first, region-matched, no credentials needed. A game whose
@@ -3004,6 +3009,7 @@ func _next_box() -> void:
 		if not _box_art_failed.has(id):
 			var box := _box_art_candidate(game)
 			var front := str(box.get("front", ""))
+			print("DBG next_box id=", id, " front=", front)
 			if not front.is_empty():
 				_romm_box_job = {"id": id, "url": front, "launchbox": true}
 				_ss_box_request()
@@ -3120,6 +3126,7 @@ func _save_box_image(id: String, body: PackedByteArray) -> void:
 	var ext := "jpg" if body.size() >= 2 and body[0] == 0xFF and body[1] == 0xD8 else "png"
 	DirAccess.make_dir_recursive_absolute(art_dir())
 	var path := art_dir().path_join(_art_file_name(id, "box." + ext))
+	print("DBG save_box id=", id, " bytes=", body.size(), " path=", path)
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file != null:
 		file.store_buffer(body)
