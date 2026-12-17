@@ -465,9 +465,6 @@ func _ready() -> void:
 	var screens_ms := Time.get_ticks_msec()
 	_uncover(not _screens.arrived)
 	_new_games.read_again()
-	# Starting on the shelf of boxes, as asked: the ring's console entered and headed up ([method _start_on_shelf]).
-	if Diagnostics.argument("start") == "shelf":
-		_start_on_shelf()
 	# Once the carousel is on screen: reading sounds and the other shelves' media must not delay it.
 	get_tree().process_frame.connect(_game_launch.prepare.bind(_appearance.insertions.values()),
 		CONNECT_ONE_SHOT)
@@ -1637,19 +1634,6 @@ func _head_up() -> void:
 		_heading_up = true
 	else:
 		_open_shelf()
-
-
-## Starting on the shelf of boxes, as `--start=shelf` asks: the ring's console entered and headed up once the
-## carousel shows, the way the presses would have done it. The ring's arrival is left to finish first. A console
-## the server holds no boxes of stays on its games, and its shelf opens once they are read ([method _head_up]).
-func _start_on_shelf() -> void:
-	if _shelves.is_empty():
-		return
-	Diagnostics.trace("carousel", "starting on the shelf of %s" % _shelves[_shelf].platform_id)
-	while _arrival != null and _arrival.is_running():
-		await get_tree().process_frame
-	await _enter()
-	_head_up()
 
 
 ## No server paired yet: its page first, then [param heading] once one is, else [param given_up].
