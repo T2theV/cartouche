@@ -2084,10 +2084,23 @@ func _box_art_candidate(game: Dictionary) -> Dictionary:
 	if chosen == "":
 		return {}
 	var out: Dictionary = {"source": _ART_SOURCE_LAUNCHBOX, "region": chosen}
+	# Each face picks its own region's scan: a back or a spine the index holds under
+	# another region still stands, rather than the face standing empty.
 	for face: String in ["front", "back", "spine"]:
 		var scans: Dictionary = faces.get(face, {})
-		if scans.has(chosen):
-			out[face] = _ART_IMAGES + str(scans[chosen])
+		if scans.is_empty():
+			continue
+		var pick := ""
+		if region != "" and scans.has(region):
+			pick = region
+		elif mapped != "" and scans.has(mapped):
+			pick = mapped
+		elif not _label_region_strict():
+			for r: String in scans:
+				pick = r
+				break
+		if pick != "":
+			out[face] = _ART_IMAGES + str(scans[pick])
 	return out
 
 
@@ -3004,14 +3017,20 @@ func _next_box() -> void:
 		print("DBG next_box id=", id, " empty=", game.is_empty(), " title=", str(game.get("title", "")))
 		if game.is_empty():
 			continue
-		# LaunchBox box art first, region-matched, no credentials needed. A game whose
+		# LaunchBox box art first, region-matched, no credentials needed: the front, then
+		# the back and the spine of the same row, one request at a time. A game whose
 		# LaunchBox fetch already failed goes straight to ScreenScraper.
 		if not _box_art_failed.has(id):
 			var box := _box_art_candidate(game)
 			var front := str(box.get("front", ""))
-			print("DBG next_box id=", id, " front=", front)
 			if not front.is_empty():
-				_romm_box_job = {"id": id, "url": front, "launchbox": true}
+				var pending: Array = []
+				for face: String in ["back", "spine"]:
+					var url := str(box.get(face, ""))
+					if not url.is_empty():
+						pending.append({"face": face, "url": url})
+				_romm_box_job = {"id": id, "url": front, "face": "front",
+						"launchbox": true, "pending": pending}
 				_ss_box_request()
 				return
 		var ss: ScreenScraper = _ss
@@ -3090,14 +3109,24 @@ func _on_box_request(result: int, response_code: int, _headers: PackedStringArra
 	var ok := result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300
 	var launchbox: bool = job.get("launchbox") == true
 	if launchbox:
-		if not ok:
-			# LaunchBox's image did not come back; let ScreenScraper try it instead.
+		var face := str(job.get("face", "front"))
+		var pending: Array = job.get("pending", [])
+		if not ok and face == "front":
+			# LaunchBox's front did not come back; let ScreenScraper try it instead.
 			_box_art_failed[id] = true
 			_romm_art_order.append(id)
 			http.queue_free()
 			_next_box()
 			return
-		_save_box_image(id, body)
+		if ok:
+			_save_box_image(id, body, face)
+		while not pending.is_empty():
+			# The game's next face: the back, then the spine.
+			var next: Dictionary = pending.pop_front()
+			_romm_box_job = {"id": id, "url": str(next["url"]), "face": str(next["face"]),
+					"launchbox": true, "pending": pending}
+			_ss_box_request()
+			return
 		_romm_art[id] = {"state": "image"}
 		http.queue_free()
 		_next_box()
@@ -3121,18 +3150,31 @@ func _on_box_request(result: int, response_code: int, _headers: PackedStringArra
 	_next_box()
 
 
-## Stores one box picture and points the shelf entry at it, then tells the carousel.
-func _save_box_image(id: String, body: PackedByteArray) -> void:
+## Stores one box picture — the front, the back, or the spine — and points the shelf entry
+## at it, then tells the carousel.
+func _save_box_image(id: String, body: PackedByteArray, face: String = "front") -> void:
 	var ext := "jpg" if body.size() >= 2 and body[0] == 0xFF and body[1] == 0xD8 else "png"
 	DirAccess.make_dir_recursive_absolute(art_dir())
-	var path := art_dir().path_join(_art_file_name(id, "box." + ext))
-	print("DBG save_box id=", id, " bytes=", body.size(), " path=", path)
+	# The front keeps its stored name; the back and the spine stand beside it.
+	var stem := id.replace("/", "_")
+	if face != "front":
+		stem += "." + face
+	var path := art_dir().path_join(stem + "." + ext)
+	print("DBG save_box id=", id, " face=", face, " bytes=", body.size(), " path=", path)
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file != null:
 		file.store_buffer(body)
 		file.close()
 		var game := _romm_game_by_id(id)
 		if not game.is_empty():
-			game["cover"] = path
-			game["cover_large"] = path
+			match face:
+				"back":
+					game["back"] = path
+					game["back_large"] = path
+				"spine":
+					game["spine"] = path
+					game["spine_large"] = path
+				_:
+					game["cover"] = path
+					game["cover_large"] = path
 			server_art.emit(JSON.stringify(game))
