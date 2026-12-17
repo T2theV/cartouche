@@ -166,6 +166,29 @@ func request_url(system_id: int, game_id: int, code: String) -> String:
 	return _API + "?" + "&".join(params)
 
 
+## The request of [param game_id]'s box picture on [param system_id], the key and, when both
+## are named, the member in it; none when the key is not or the ids are not. The box comes
+## whole, uncapped.
+func box_url(system_id: int, game_id: int) -> String:
+	var c := _credentials()
+	if c.is_empty() or system_id <= 0 or game_id <= 0:
+		return ""
+	var params: Array = [
+		"devid=" + str(c["devid"]).uri_encode(),
+		"devpassword=" + str(c["devpassword"]).uri_encode(),
+		"softname=" + str(c["softname"]).uri_encode(),
+	]
+	var ssid := str(c.get("ssid", "")).strip_edges()
+	var sspassword := str(c.get("sspassword", "")).strip_edges()
+	if ssid != "" and sspassword != "":
+		params.append("ssid=" + ssid.uri_encode())
+		params.append("sspassword=" + sspassword.uri_encode())
+	params.append("systemeid=" + str(system_id))
+	params.append("jeuid=" + str(game_id))
+	params.append("media=box-2D")
+	return _API + "?" + "&".join(params)
+
+
 ## The table's row of [param platform_id] under one of [param keys] (the reference names',
 ## normalized): its `{game, codes}`; none for a release the table lacks.
 func lookup(platform_id: String, keys: Array) -> Dictionary:

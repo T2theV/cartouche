@@ -835,6 +835,12 @@ func _read_data() -> void:
 		_medium_of[platform_id] = medium.get("default", "")
 		_min_bytes[platform_id] = profile.get("minimumGameBytes", 0)
 		_ss_system[platform_id] = str(profile.get("screenScraperSystem", 0)).to_int()
+		var romm_raw: Variant = profile.get("romm", [])
+		if romm_raw is Array:
+			var slugs: Array = _romm_slugs.get(platform_id, [])
+			for slug: String in romm_raw:
+				slugs.append(str(slug))
+			_romm_slugs[platform_id] = slugs
 		var scans_raw: Variant = profile.get("scansBySerial", {})
 		var scans: Dictionary = {}
 		if scans_raw is Dictionary:
@@ -1876,6 +1882,10 @@ signal answered(text: String)
 signal art_progress(text: String)
 signal label_variant_downloaded(text: String)
 signal battery_changed(text: String)
+## The server's shelf and the pictures of its games' boxes, as the services' signals carry
+## them: the JSON text the app's bridge speaks, each the wire's own shape.
+signal server_shelf_changed(text: String)
+signal server_art(text: String)
 
 const _ART_INDEX_DIR := "res://data/art"
 const _ART_IMAGES := "https://images.launchbox-app.com/"
@@ -1896,6 +1906,25 @@ var _art_pacing := false
 var _art_source_by_game: Dictionary = {}
 var _ss: ScreenScraper = null
 var _ss_system: Dictionary = {}
+
+# The game server's (RomM) state: the consoles the server lists, their games, the shelf, the
+# box pictures' queue. Empty while no address is set, and the made-up server answers instead.
+var _romm_client: RommClient = null
+var _romm_platforms: Array = []
+var _romm_platform_ids: Dictionary = {}
+var _romm_platform_counts: Dictionary = {}
+var _romm_game_count := 0
+var _romm_shelf: Array = []
+var _romm_slugs: Dictionary = {}
+var _romm_wanted: Dictionary = {}
+var _romm_art_order: Array = []
+var _romm_art: Dictionary = {}
+var _romm_fetching := false
+var _romm_pending := 0
+var _romm_want_shelf := false
+var _romm_pacing := false
+var _romm_box_job: Dictionary = {}
+var _romm_box_http: Variant = null
 
 
 ## The art folder: `--art-dir=PATH`, the `CARTOUCHE_ART_DIR` environment, or the cache dir's.
@@ -2587,3 +2616,335 @@ static func _report_text(report: Dictionary) -> String:
 	else:
 		lines.append("  would run: %s" % command)
 	return "\n".join(lines)
+
+
+# ---------------------------------------------------------- the server (RomM)
+
+
+## The game server the player's environment names: `CARTOUCHE_ROMM_URL` its address,
+## `CARTOUCHE_ROMM_TOKEN` its key. Without an address the made-up server answers as before; with
+## one, the shelf comes from the server's own games and the box pictures from ScreenScraper, one
+## game at a time, each picture arriving whole by [signal server_art].
+
+func _romm_configured() -> bool:
+	return not OS.get_environment("CARTOUCHE_ROMM_URL").trim_suffix("/").is_empty()
+
+
+func _romm_url() -> String:
+	return OS.get_environment("CARTOUCHE_ROMM_URL").trim_suffix("/")
+
+
+func _romm_read() -> RommClient:
+	if _romm_client == null:
+		_romm_client = RommClient.new()
+	return _romm_client
+
+
+## A number the server's JSON holds as any: its text, then the number the text names.
+static func _num(value: Variant) -> int:
+	return int(str(value))
+
+
+## The server's link as the wire's own shape: its state, its address, its games' number.
+func _romm_link(state: String) -> String:
+	var url := _romm_url()
+	return JSON.stringify({"state": state, "server": url, "plain": url.begins_with("http://"),
+		"user_code": "", "page": url, "approve": url, "games": _romm_game_count})
+
+
+## The server's consoles: the platforms the profiles map, each with the games the server lists
+## under it and the stand it holds. The made-up server's consoles answer without an address.
+func serverConsoles(_id: int) -> String:
+	if not _romm_configured():
+		return super.serverConsoles(_id)
+	_ensure_scanned()
+	if _romm_platforms.is_empty() and not _romm_fetching:
+		_romm_platforms_fetch()
+	return JSON.stringify({"ok": true, "consoles": _romm_console_list()})
+
+
+func _romm_console_list() -> Array:
+	var library_now: Dictionary = _current if _current else demo_library()
+	var shelves: Array = library_now.get("shelves", [])
+	var ring := shelves.map(func(shelf: Dictionary) -> String: return str(shelf["platform_id"]))
+	var consoles: Array = []
+	for platform_id: String in _romm_slugs:
+		var name := str(_platform_names.get(platform_id, ""))
+		if name.is_empty():
+			continue
+		consoles.append({"slug": platform_id, "name": name, "platform_id": platform_id,
+			"games": _num(_romm_platform_counts.get(platform_id, 0)),
+			"stands": "on_device" if platform_id in ring else "addable"})
+	return consoles
+
+
+## The server's link: the player's own server, already paired — no pairing of its own to go through.
+func serverLink() -> String:
+	if not _romm_configured():
+		return super.serverLink()
+	return _romm_link("paired")
+
+
+## Pairs with the player's own server: the environment's address pairs it, nothing to go through.
+func pairServer(_id: int, address: String) -> String:
+	if not _romm_configured():
+		return super.pairServer(_id, address)
+	var url := _romm_url()
+	return JSON.stringify({"ok": true, "state": "paired", "server": url,
+		"plain": url.begins_with("http://"), "user_code": "", "page": url, "approve": url})
+
+
+## The server's test: the address typed must be the one the environment names; its live status
+## answers on its own and arrives by [signal server_link_changed].
+func testServer(_id: int, address: String) -> String:
+	if not _romm_configured():
+		return super.testServer(_id, address)
+	var typed := address.strip_edges().to_lower()
+	if typed.is_empty():
+		return JSON.stringify({"ok": false, "code": "bad_address", "detail": "blank"})
+	var server := typed.trim_suffix("/") if "://" in typed else "http://" + typed.trim_suffix("/")
+	if server != _romm_url():
+		return JSON.stringify({"ok": false, "code": "server_unreachable",
+			"detail": "the address the environment names"})
+	_romm_read().heartbeat(_test_done)
+	return JSON.stringify({"ok": true, "state": "answered", "server": server})
+
+
+func _test_done(ok: bool, _body: String) -> void:
+	server_link_changed.emit(_romm_link("paired" if ok else "unreachable"))
+
+
+## The server's shelf: the player's own server's games, empty until its reading is done. The
+## reading goes on its own and the shelf arrives whole by [signal server_shelf_changed].
+func serverShelf(_id: int) -> String:
+	if not _romm_configured():
+		return super.serverShelf(_id)
+	_ensure_scanned()
+	_romm_want_shelf = true
+	if not _romm_shelf.is_empty():
+		return JSON.stringify({"ok": true, "games": _romm_shelf})
+	_romm_kick()
+	return JSON.stringify({"ok": true, "games": []})
+
+
+## The pictures the carousel wants of the server's games: each one queued once, and the queue run.
+## Each picture arrives whole by [signal server_art] when ScreenScraper answers.
+func serverArt(_platform_id: String, ids: PackedStringArray) -> String:
+	if not _romm_configured():
+		return "{}"
+	for game_id: String in ids:
+		var id := str(game_id)
+		if not _romm_art.has(id) and not _romm_wanted.has(id):
+			_romm_wanted[id] = true
+			_romm_art_order.append(id)
+	_next_box()
+	return "{}"
+
+
+func _romm_kick() -> void:
+	if _romm_fetching or _romm_pending > 0:
+		return
+	if _romm_platforms.is_empty():
+		_romm_platforms_fetch()
+	else:
+		_romm_fill_shelf()
+
+
+func _romm_platforms_fetch() -> void:
+	_romm_fetching = true
+	_romm_read().platforms(_romm_platforms_done)
+
+
+func _romm_platforms_done(ok: bool, platforms: Array) -> void:
+	_romm_fetching = false
+	if not ok:
+		return
+	_romm_platforms = platforms
+	for platform: Dictionary in platforms:
+		_romm_platform_ids[str(platform.get("slug", ""))] = _num(platform.get("id", 0))
+	if _romm_want_shelf and _romm_pending == 0:
+		_romm_fill_shelf()
+
+
+func _romm_fill_shelf() -> void:
+	if _romm_pending > 0:
+		return
+	_romm_shelf.clear()
+	_romm_platform_counts.clear()
+	_romm_game_count = 0
+	var platform_ids: Array = []
+	for platform_id: String in _romm_slugs:
+		platform_ids.append(platform_id)
+	platform_ids.sort()
+	for platform_id: String in platform_ids:
+		var slugs: Array = _romm_slugs.get(platform_id, [])
+		for slug: String in slugs:
+			if not _romm_platform_ids.has(slug):
+				continue
+			_romm_pending += 1
+			_romm_read().roms(_num(_romm_platform_ids[slug]), _romm_roms_done.bind(platform_id))
+	if _romm_pending == 0:
+		_romm_shelf_done()
+
+
+func _romm_roms_done(ok: bool, roms: Array, platform_id: String) -> void:
+	_romm_pending -= 1
+	if ok:
+		for rom: Dictionary in roms:
+			var game := _romm_game(platform_id, rom)
+			if not game.is_empty():
+				_romm_shelf.append(game)
+		_romm_platform_counts[platform_id] = roms.size()
+		_romm_game_count += roms.size()
+	if _romm_pending <= 0:
+		_romm_shelf_done()
+
+
+func _romm_shelf_done() -> void:
+	server_shelf_changed.emit(JSON.stringify({"ok": true, "games": _romm_shelf}))
+
+
+## The server's game as the shelf's entry: its id, its title, its platform, its region tag, and
+## the pictures of its box, empty until ScreenScraper answers.
+func _romm_game(platform_id: String, rom: Dictionary) -> Dictionary:
+	var path_str := str(rom.get("path", ""))
+	if path_str.is_empty():
+		path_str = str(rom.get("file_name", ""))
+	if path_str.is_empty():
+		return {}
+	var stem := path_str.get_file().get_basename()
+	var region := _tag_of(stem)
+	return {
+		"id": "romm/%s" % str(rom.get("id", "")),
+		"platform_id": platform_id,
+		"title": stem,
+		"regions": [region] if region else [],
+		"cover": "", "cover_large": "", "back": "", "back_large": "",
+		"spine": "", "spine_large": "", "label": "", "label_large": ""}
+
+
+func _romm_game_by_id(id: String) -> Dictionary:
+	for game: Dictionary in _romm_shelf:
+		if str(game.get("id", "")) == id:
+			return game
+	return {}
+
+
+## The next box in the queue: one game at a time, at the server's pace, its picture from
+## ScreenScraper's. A game the tables know no box for stands without one.
+func _next_box() -> void:
+	if _romm_pacing or _romm_box_http != null or not _romm_box_job.is_empty():
+		return
+	var ss: ScreenScraper = _ss
+	if ss == null:
+		_ss = ScreenScraper.new()
+		ss = _ss
+	if not ss.enabled():
+		while not _romm_art_order.is_empty():
+			_romm_art[str(_romm_art_order.pop_front())] = {"state": "off"}
+		return
+	while true:
+		if _romm_art_order.is_empty():
+			return
+		var id: String = _romm_art_order.pop_front()
+		if not ss.open():
+			_romm_art[id] = {"state": "off"}
+			continue
+		var game := _romm_game_by_id(id)
+		if game.is_empty():
+			continue
+		if not ss.admit():
+			_romm_art_order.push_front(id)
+			var wait_ms := ss.pace_wait_ms()
+			if wait_ms <= 0:
+				wait_ms = ScreenScraper._BACK_OFF_MS
+			_romm_pacing = true
+			_ss_pace_then_next_box(wait_ms)
+			return
+		var system := _num(_ss_system.get(str(game.get("platform_id", "")), 0))
+		var keys: Array = ScreenScraper.row_keys(str(game.get("title", "")))
+		var row: Dictionary = ss.lookup(str(game.get("platform_id", "")), keys)
+		if row.is_empty():
+			ss.note_no_media(id)
+			_romm_art[id] = {"state": "nomedia"}
+			continue
+		var url := ss.box_url(system, _num(row.get("game", 0)))
+		if url.is_empty():
+			_romm_art[id] = {"state": "off"}
+			continue
+		ss.note_request()
+		_romm_box_job = {"id": id, "url": url}
+		_ss_box_request()
+		return
+
+
+## The pace's wait, then the next box: the scene tree's timer, the queue's hold over.
+func _ss_pace_then_next_box(wait_ms: int) -> void:
+	var loop: Variant = Engine.get_main_loop()
+	if not (loop is SceneTree):
+		_romm_pacing = false
+		_next_box()
+		return
+	var tree: SceneTree = loop
+	var timer: SceneTreeTimer = tree.create_timer(float(wait_ms) / 1000.0)
+	await timer.timeout
+	_romm_pacing = false
+	_next_box()
+
+
+func _ss_box_request() -> void:
+	var http := HTTPRequest.new()
+	var loop: Variant = Engine.get_main_loop()
+	if not (loop is SceneTree) or http == null:
+		http.queue_free()
+		_romm_box_job = {}
+		_next_box()
+		return
+	var tree: SceneTree = loop
+	var owner: Node = tree.root.get_node_or_null("Android")
+	if owner == null:
+		http.queue_free()
+		_romm_box_job = {}
+		_next_box()
+		return
+	owner.add_child(http)
+	http.request_completed.connect(_on_box_request.bind(http))
+	_romm_box_http = http
+	http.request(str(_romm_box_job["url"]))
+
+
+func _on_box_request(result: int, response_code: int, _headers: PackedStringArray,
+		body: PackedByteArray, http: Node) -> void:
+	_romm_box_http = null
+	var job: Dictionary = _romm_box_job
+	_romm_box_job = {}
+	var id := str(job.get("id", ""))
+	var ok := result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300
+	var ss: ScreenScraper = _ss
+	if ss == null or not ok:
+		_romm_art[id] = {"state": "off"}
+		http.queue_free()
+		_next_box()
+		return
+	var kind := ss.answer(response_code, body)
+	if kind == "image":
+		var ext := "jpg" if body.size() >= 2 and body[0] == 0xFF and body[1] == 0xD8 else "png"
+		DirAccess.make_dir_recursive_absolute(art_dir())
+		var path := art_dir().path_join(_art_file_name(id, "box." + ext))
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		if file != null:
+			file.store_buffer(body)
+			file.close()
+			var game := _romm_game_by_id(id)
+			if not game.is_empty():
+				game["cover"] = path
+				game["cover_large"] = path
+				server_art.emit(JSON.stringify(game))
+		_romm_art[id] = {"state": kind}
+	elif kind == "throttled":
+		_romm_art_order.append(id)
+		_romm_art[id] = {"state": kind}
+	else:
+		_romm_art[id] = {"state": kind}
+	http.queue_free()
+	_next_box()
