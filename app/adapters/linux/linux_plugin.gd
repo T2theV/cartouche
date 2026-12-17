@@ -2652,12 +2652,71 @@ func _romm_link(state: String) -> String:
 		"user_code": "", "page": url, "approve": url, "games": _romm_game_count})
 
 
+## The local library's shelf: the games the player's own scan found, the same shape the server's
+## shelf uses, so the box-art shelf renders without a server. Each picture arrives whole by
+## [signal server_art] when ScreenScraper answers.
+func _local_shelf() -> void:
+	_romm_shelf.clear()
+	_romm_platform_counts.clear()
+	_romm_game_count = 0
+	if _current.is_empty():
+		return
+	var games: Array = _current.get("games", [])
+	var shelves: Array = _current.get("shelves", [])
+	for shelf: Dictionary in shelves:
+		var platform_id: String = str(shelf.get("platform_id", ""))
+		var game_indexes: Array = shelf.get("game_indexes", [])
+		var count := 0
+		for index: int in game_indexes:
+			var game: Dictionary = games[index]
+			var title: String = str(game.get("title", ""))
+			if title.is_empty():
+				continue
+			var regions: Array = game.get("regions", [])
+			var region := ""
+			if not regions.is_empty():
+				region = str(regions[0])
+			_romm_shelf.append({
+				"id": str(game.get("id", "")),
+				"platform_id": platform_id,
+				"title": title,
+				"regions": [region] if region else [],
+				"cover": "", "cover_large": "", "back": "", "back_large": "",
+				"spine": "", "spine_large": "", "label": "", "label_large": ""})
+			count += 1
+		_romm_platform_counts[platform_id] = count
+		_romm_game_count += count
+
+
+## The local library's consoles: the platforms the player's own scan found, each with the games
+## it holds. No server needed.
+func _local_console_list() -> Array:
+	var library_now: Dictionary = _current if _current else demo_library()
+	var shelves: Array = library_now.get("shelves", [])
+	var consoles: Array = []
+	for shelf: Dictionary in shelves:
+		var platform_id: String = str(shelf.get("platform_id", ""))
+		var name := str(_platform_names.get(platform_id, ""))
+		if name.is_empty():
+			continue
+		var game_indexes: Array = shelf.get("game_indexes", [])
+		consoles.append({"slug": platform_id, "name": name, "platform_id": platform_id,
+			"games": game_indexes.size(), "stands": "on_device"})
+	return consoles
+
+
+## The local library's link: already paired, no server to go through.
+func _local_link() -> String:
+	return JSON.stringify({"state": "paired", "server": "local", "plain": true,
+		"user_code": "", "page": "", "approve": "", "games": _romm_game_count})
+
+
 ## The server's consoles: the platforms the profiles map, each with the games the server lists
 ## under it and the stand it holds. The made-up server's consoles answer without an address.
 func serverConsoles(_id: int) -> String:
-	if not _romm_configured():
-		return super.serverConsoles(_id)
 	_ensure_scanned()
+	if not _romm_configured():
+		return JSON.stringify({"ok": true, "consoles": _local_console_list()})
 	if _romm_platforms.is_empty() and not _romm_fetching:
 		_romm_platforms_fetch()
 	return JSON.stringify({"ok": true, "consoles": _romm_console_list()})
@@ -2681,14 +2740,15 @@ func _romm_console_list() -> Array:
 ## The server's link: the player's own server, already paired — no pairing of its own to go through.
 func serverLink() -> String:
 	if not _romm_configured():
-		return super.serverLink()
+		return _local_link()
 	return _romm_link("paired")
 
 
 ## Pairs with the player's own server: the environment's address pairs it, nothing to go through.
-func pairServer(_id: int, address: String) -> String:
+func pairServer(_id: int, _address: String) -> String:
 	if not _romm_configured():
-		return super.pairServer(_id, address)
+		return JSON.stringify({"ok": true, "state": "paired", "server": "local",
+			"plain": true, "user_code": "", "page": "", "approve": ""})
 	var url := _romm_url()
 	return JSON.stringify({"ok": true, "state": "paired", "server": url,
 		"plain": url.begins_with("http://"), "user_code": "", "page": url, "approve": url})
@@ -2698,7 +2758,7 @@ func pairServer(_id: int, address: String) -> String:
 ## answers on its own and arrives by [signal server_link_changed].
 func testServer(_id: int, address: String) -> String:
 	if not _romm_configured():
-		return super.testServer(_id, address)
+		return JSON.stringify({"ok": true, "state": "answered", "server": "local"})
 	var typed := address.strip_edges().to_lower()
 	if typed.is_empty():
 		return JSON.stringify({"ok": false, "code": "bad_address", "detail": "blank"})
@@ -2717,9 +2777,11 @@ func _test_done(ok: bool, _body: String) -> void:
 ## The server's shelf: the player's own server's games, empty until its reading is done. The
 ## reading goes on its own and the shelf arrives whole by [signal server_shelf_changed].
 func serverShelf(_id: int) -> String:
-	if not _romm_configured():
-		return super.serverShelf(_id)
 	_ensure_scanned()
+	if not _romm_configured():
+		if _romm_shelf.is_empty():
+			_local_shelf()
+		return JSON.stringify({"ok": true, "games": _romm_shelf})
 	_romm_want_shelf = true
 	if not _romm_shelf.is_empty():
 		return JSON.stringify({"ok": true, "games": _romm_shelf})
@@ -2731,7 +2793,8 @@ func serverShelf(_id: int) -> String:
 ## Each picture arrives whole by [signal server_art] when ScreenScraper answers.
 func serverArt(_platform_id: String, ids: PackedStringArray) -> String:
 	if not _romm_configured():
-		return "{}"
+		if _romm_shelf.is_empty():
+			_local_shelf()
 	for game_id: String in ids:
 		var id := str(game_id)
 		if not _romm_art.has(id) and not _romm_wanted.has(id):
